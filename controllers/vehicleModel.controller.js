@@ -1,5 +1,6 @@
 const VehicleModel = require('../models/VehicleModel');
 const VehicleBrand = require('../models/VehicleBrand');
+const ServiceInterval = require('../models/ServiceInterval');
 const response = require('../utils/response');
 const { uploadToCloudinary } = require('../config/uploadToCloudinary');
 
@@ -19,7 +20,7 @@ exports.createModel = async (req, res) => {
         }
 
         // Handle Image Upload 
-        let finalImageUrl = null; 
+        let finalImageUrl = null;
 
         if (req.file) {
             try {
@@ -38,7 +39,7 @@ exports.createModel = async (req, res) => {
         const model = await VehicleModel.create({
             brand,
             name,
-            imageUrl: finalImageUrl, 
+            imageUrl: finalImageUrl,
             description: description || '',
             rating: rating || 4.5,
             quotesProvided: quotesProvided || false,
@@ -59,26 +60,26 @@ exports.createModel = async (req, res) => {
 exports.getAllModels = async (req, res) => {
     try {
         const { brand, search } = req.query;
-        
+
         let filter = {};
-        
+
         // Filter by brand if provided
         if (brand) {
             filter.brand = brand;
         }
-        
+
         // Search by model name
         if (search) {
             filter.name = { $regex: search, $options: 'i' };
         }
-        
+
         const models = await VehicleModel.find(filter)
             .populate('brand', 'name')
             .sort({ name: 1 });
-            
-        response.sendSuccess(res, 200, 'Models fetched successfully', { 
-            models, 
-            count: models.length 
+
+        response.sendSuccess(res, 200, 'Models fetched successfully', {
+            models,
+            count: models.length
         });
     } catch (error) {
         console.error('Get models error:', error);
@@ -91,21 +92,21 @@ exports.getAllModels = async (req, res) => {
 exports.getModelsByBrand = async (req, res) => {
     try {
         const { brandId } = req.params;
-        
+
         // Validate brand exists
         const brandExists = await VehicleBrand.findById(brandId);
         if (!brandExists) {
             return response.sendNotFound(res, 'Brand not found');
         }
-        
+
         const models = await VehicleModel.find({ brand: brandId })
             .populate('brand', 'name')
             .sort({ name: 1 });
-            
-        response.sendSuccess(res, 200, 'Models fetched successfully', { 
-            models, 
+
+        response.sendSuccess(res, 200, 'Models fetched successfully', {
+            models,
             count: models.length,
-            brand: brandExists.name 
+            brand: brandExists.name
         });
     } catch (error) {
         console.error('Get models by brand error:', error);
@@ -118,12 +119,19 @@ exports.getModelById = async (req, res) => {
     try {
         const model = await VehicleModel.findById(req.params.id)
             .populate('brand', 'name description');
-        
+
         if (!model) {
             return response.sendNotFound(res, 'Model not found');
         }
 
-        response.sendSuccess(res, 200, 'Model fetched successfully', { model });
+        const serviceIntervals = await ServiceInterval.find({ vehicleModel: model._id }).sort({ distance: 1 });
+
+        response.sendSuccess(res, 200, 'Model fetched successfully', {
+            model: {
+                ...model.toObject(),
+                serviceIntervals
+            }
+        });
     } catch (error) {
         console.error('Get model error:', error);
         response.sendError(res, 500, 'Server error while fetching model');
@@ -134,9 +142,9 @@ exports.getModelById = async (req, res) => {
 exports.updateModel = async (req, res) => {
     try {
         const { brand, name, imageUrl, description, rating, quotesProvided, expertMechanics } = req.body;
-        
+
         const model = await VehicleModel.findById(req.params.id);
-        
+
         if (!model) {
             return response.sendNotFound(res, 'Model not found');
         }
@@ -152,9 +160,9 @@ exports.updateModel = async (req, res) => {
         // Check if new name already exists for this brand
         if (name && name !== model.name) {
             const brandId = brand || model.brand;
-            const existingModel = await VehicleModel.findOne({ 
-                brand: brandId, 
-                name 
+            const existingModel = await VehicleModel.findOne({
+                brand: brandId,
+                name
             });
             if (existingModel) {
                 return response.sendError(res, 400, 'Model with this name already exists for this brand');
@@ -173,7 +181,7 @@ exports.updateModel = async (req, res) => {
                 console.error('Cloudinary update upload error:', uploadError);
                 return response.sendError(res, 500, 'Image upload failed');
             }
-        } 
+        }
         // Case B: User sent a text URL (and no file)
         else if (imageUrl) {
             finalImageUrl = imageUrl;
@@ -182,11 +190,29 @@ exports.updateModel = async (req, res) => {
         //  Update fields
         model.brand = brand || model.brand;
         model.name = name || model.name;
-        model.imageUrl = finalImageUrl; 
+        model.imageUrl = finalImageUrl;
         model.description = description !== undefined ? description : model.description;
         model.rating = rating !== undefined ? rating : model.rating;
         model.quotesProvided = quotesProvided !== undefined ? quotesProvided : model.quotesProvided;
         model.expertMechanics = expertMechanics !== undefined ? expertMechanics : model.expertMechanics;
+
+        // Update service intervals if provided
+        if (req.body.serviceIntervals && Array.isArray(req.body.serviceIntervals)) {
+            // Delete existing intervals
+            await ServiceInterval.deleteMany({ vehicleModel: model._id });
+
+            // Create new intervals
+            const intervalPromises = req.body.serviceIntervals.map(interval => {
+                return ServiceInterval.create({
+                    vehicleModel: model._id,
+                    distance: interval.distance,
+                    timeInMonths: interval.timeInMonths,
+                    price: interval.price
+                });
+            });
+
+            await Promise.all(intervalPromises);
+        }
 
         await model.save();
         await model.populate('brand', 'name');
@@ -203,7 +229,7 @@ exports.updateModel = async (req, res) => {
 exports.deleteModel = async (req, res) => {
     try {
         const model = await VehicleModel.findById(req.params.id);
-        
+
         if (!model) {
             return response.sendNotFound(res, 'Model not found');
         }
